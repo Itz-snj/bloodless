@@ -55,6 +55,7 @@ Renaming `a` to `b` while `b` becomes `a` would overwrite one of them. So every 
 
 - **Simulated power loss.** [The tests](rename_test.blood) cut a three-file rotation after every rename, simulate the power going out, and check that undo restores every file, even when undo is cut off as well.
 - **Real kills.** `kill -9` in the middle of a 5,000-file rename, 20 times. Undo restored every file each time.
+- **Killing undo too.** [`kill_test.py`](kill_test.py) kills `undo` partway, kills the next `undo` as well, and checks that a third restores all 5,000 files. 20 rounds, nothing lost.
 
 Power loss has only been simulated, never tried by pulling a plug. Run the tests with `blood test`.
 
