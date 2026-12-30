@@ -66,3 +66,7 @@ Power loss has only been simulated, never tried by pulling a plug. Run the tests
 - Undo for anything older than the last batch
 - Two copies running on the same folder at once
 - Linux and Windows, which are untested
+
+## License
+
+[MIT](LICENSE)
