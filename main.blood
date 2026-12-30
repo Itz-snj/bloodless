@@ -1,11 +1,11 @@
 /// The command line.
-namespace saferename
+namespace bloodless
 
-const USAGE: str = "saferename: rename many files, and undo it, even after a crash
+const USAGE: str = "bloodless: rename many files, and undo it, even after a crash
 
-  saferename FOLDER [--find TEXT [--replace TEXT]] [--prefix TEXT] [--suffix TEXT] [--number]
-  saferename FOLDER ... --apply    make the renames (without it, only preview)
-  saferename undo FOLDER           put the old names back
+  bloodless FOLDER [--find TEXT [--replace TEXT]] [--prefix TEXT] [--suffix TEXT] [--number]
+  bloodless FOLDER ... --apply    make the renames (without it, only preview)
+  bloodless undo FOLDER           put the old names back
 "
 
 priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -53,7 +53,7 @@ priv fn run_rename(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails 
         i += 1
     }
     if interrupted(dir)? {
-        say("An earlier rename was interrupted. Run: saferename undo $dir")?
+        say("An earlier rename was interrupted. Run: bloodless undo $dir")?
         return 1
     }
     let moves = plan(dir, rule)?
@@ -74,10 +74,10 @@ priv fn run_rename(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails 
         return 0
     }
     if apply(dir, move moves, std.u64.MAX)? {
-        say("Renamed $count. To reverse: saferename undo $dir")?
+        say("Renamed $count. To reverse: bloodless undo $dir")?
         0
     } else {
-        say("Stopped: something appeared in the way. Run: saferename undo $dir")?
+        say("Stopped: something appeared in the way. Run: bloodless undo $dir")?
         1
     }
 }

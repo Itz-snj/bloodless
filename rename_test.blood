@@ -1,4 +1,4 @@
-namespace saferename
+namespace bloodless
 
 priv fn put(name: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.write_durable("/w/$name", std.bytes.of_str(body), std.os.SyncMode.Stable)?

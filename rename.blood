@@ -1,5 +1,5 @@
 /// Plans, applies and undoes a batch of renames inside one folder.
-namespace saferename
+namespace bloodless
 
 /// One file's old and new name.
 @derive(std.Json)
@@ -16,12 +16,12 @@ pub struct Journal {
 /// How to turn an old name into a new one.
 pub struct Rule { find: str, replace: str, prefix: str, suffix: str, number: bool }
 
-const JOURNAL: str = ".saferename.json"
-const RESERVED: str = ".saferename"
+const JOURNAL: str = ".bloodless.json"
+const RESERVED: str = ".bloodless"
 
 priv fn path(dir: str, name: str) -> str { "$dir/$name" }
 
-priv fn temp(dir: str, i: u64) -> str { "$dir/.saferename-$i.tmp" }
+priv fn temp(dir: str, i: u64) -> str { "$dir/.bloodless-$i.tmp" }
 
 priv fn lower(s: str) -> str { std.text.ascii_lower_str(s) }
 

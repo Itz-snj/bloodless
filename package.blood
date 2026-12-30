@@ -1,7 +1,7 @@
 Package {
-    name: "saferename"
+    name: "bloodless"
     version: "0.1.0"
-    entry: "saferename.main"
+    entry: "bloodless.main"
     // No `.Net`: the compiler rejects any attempt by this program to use the network.
     caps: [.Env, .Fs, .Stdio]
 }
