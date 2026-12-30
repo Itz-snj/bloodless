@@ -1,0 +1,7 @@
+Package {
+    name: "saferename"
+    version: "0.1.0"
+    entry: "saferename.main"
+    // No `.Net`: the compiler rejects any attempt by this program to use the network.
+    caps: [.Env, .Fs, .Stdio]
+}

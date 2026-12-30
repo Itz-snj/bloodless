@@ -1,0 +1,195 @@
+/// Plans, applies and undoes a batch of renames inside one folder.
+namespace saferename
+
+/// One file's old and new name.
+@derive(std.Json)
+pub struct Move { from: str, to: str }
+
+/// What is written to disk before any file is touched.
+@derive(std.Json)
+pub struct Journal {
+    /// True once every file has left its old name, so a new name can only be ours.
+    parked: bool,
+    moves: Vec<Move>,
+}
+
+/// How to turn an old name into a new one.
+pub struct Rule { find: str, replace: str, prefix: str, suffix: str, number: bool }
+
+const JOURNAL: str = ".saferename.json"
+const RESERVED: str = ".saferename"
+
+priv fn path(dir: str, name: str) -> str { "$dir/$name" }
+
+priv fn temp(dir: str, i: u64) -> str { "$dir/.saferename-$i.tmp" }
+
+priv fn lower(s: str) -> str { std.text.ascii_lower_str(s) }
+
+/// The new name for `name`, the `n`th match. The extension stays last.
+pub fn new_name(name: str, rule: Rule, n: u64) -> str {
+    let base = if rule.find.is_empty() { name.clone() } else { name.replace(rule.find, rule.replace) }
+    let parts = base.split(".")
+    let stem = base.clone()
+    let ext = ""
+    if parts.len() > 1 {
+        let last = parts[parts.len() - 1].clone()
+        stem = base[0..base.len() - last.len() - 1].clone()
+        ext = ".$last"
+    }
+    let num = if rule.number { "-$n" } else { "" }
+    "${rule.prefix}${stem}${rule.suffix}${num}${ext}"
+}
+
+/// The visible regular files in `dir`, sorted by name.
+pub fn files(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(dir)? {
+        if e.kind is .File && !e.name.starts_with(".") { out.push(e.name.clone()) }
+    }
+    out.sort()
+    out
+}
+
+/// The renames `rule` would make. Unchanged names are left out.
+pub fn plan(dir: str, rule: Rule) -> Vec<Move> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Move> = []
+    let n: u64 = 0
+    for name in files(dir)? {
+        if !rule.find.is_empty() && !name.contains(rule.find) { continue }
+        n += 1
+        let to = new_name(name, rule, n)
+        if to != name { out.push(Move { from: name.clone(), to }) }
+    }
+    out
+}
+
+/// Why `moves` cannot be applied safely, or nothing. Names are compared without case,
+/// because the default macOS disk treats `a.txt` and `A.txt` as one file.
+pub fn problems(dir: str, moves: [Move]) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    let moving = Set.new<str>()
+    for m in moves { moving.insert(m.from.clone()) }
+    let staying = Set.new<str>()
+    for e in std.sys.Fs.list(dir)? {
+        if !moving.contains(e.name) { staying.insert(lower(e.name)) }
+    }
+    let taken = Set.new<str>()
+    for m in moves {
+        if m.to.is_empty() || m.to.contains("/") || m.to.starts_with(".") {
+            out.push("'${m.from}' would get the unusable name '${m.to}'")
+        }
+        if staying.contains(lower(m.to)) {
+            out.push("'${m.from}' would overwrite the existing '${m.to}'")
+        }
+        if !taken.insert(lower(m.to)) {
+            out.push("two files would both be named '${m.to}'")
+        }
+    }
+    out
+}
+
+priv fn sync_dir(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(dir, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+}
+
+priv fn save(dir: str, j: Journal) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_durable(path(dir, JOURNAL), std.bytes.of_str(std.json.encode(j)), std.os.SyncMode.Stable)?
+    sync_dir(dir)?
+}
+
+/// The saved journal, if this folder has one.
+pub fn load(dir: str) -> Option<Journal> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !std.sys.Fs.exists(path(dir, JOURNAL))? { return .None }
+    .Some(std.json.decode<Journal>(std.sys.Fs.read_text(path(dir, JOURNAL))?)?)
+}
+
+/// Whether a batch stopped partway and left files under temporary names.
+pub fn interrupted(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        if e.name.starts_with(RESERVED) && e.name.ends_with(".tmp") { return true }
+    }
+    false
+}
+
+/// Renames `from` to `to`, unless something is already there.
+priv fn step(from: str, to: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(to)? { return false }
+    std.sys.Fs.rename(from, to)?
+    true
+}
+
+/// Applies `moves`: journal, move every file to a temporary name, then to its new name.
+/// Stops after `budget` renames; tests use that to cut a run short. Returns whether it finished.
+pub fn apply(dir: str, move moves: Vec<Move>, budget: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let j = Journal { parked: false, moves }
+    save(dir, j)?
+    let left = budget
+    for i in 0..j.moves.len() {
+        if left == 0 { return false }
+        if !step(path(dir, j.moves[i].from), temp(dir, i))? { return false }
+        left -= 1
+    }
+    sync_dir(dir)?
+    j.parked = true
+    save(dir, j)?
+    for i in 0..j.moves.len() {
+        if left == 0 { return false }
+        if !step(temp(dir, i), path(dir, j.moves[i].to))? { return false }
+        left -= 1
+    }
+    sync_dir(dir)?
+    true
+}
+
+/// Whether every file is still where the journal expects, and every old name is free or
+/// held by a file that this undo will move away first.
+priv fn can_undo(dir: str, j: Journal) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let leaving = Set.new<str>()
+    if j.parked {
+        for i in 0..j.moves.len() {
+            if std.sys.Fs.exists(temp(dir, i))? { continue }
+            if !std.sys.Fs.exists(path(dir, j.moves[i].to))? { return false }
+            leaving.insert(lower(j.moves[i].to))
+        }
+    }
+    for i in 0..j.moves.len() {
+        // Before parking, a file with no temporary name never left its old one.
+        if !j.parked && !std.sys.Fs.exists(temp(dir, i))? { continue }
+        let old = j.moves[i].from.clone()
+        if std.sys.Fs.exists(path(dir, old))? && !leaving.contains(lower(old)) { return false }
+    }
+    true
+}
+
+/// Puts every file back under its old name, from a finished or interrupted batch.
+/// Safe to run again if it is itself cut short. Returns whether it finished; on `false`
+/// a file was missing or in the way, and the journal is kept.
+pub fn undo(dir: str, budget: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let .Some(j) = load(dir)? else { return true }
+    // Check everything first, so a folder that changed since is left exactly as it is.
+    if !can_undo(dir, j)? { return false }
+    let left = budget
+    if j.parked {
+        for i in 0..j.moves.len() {
+            if std.sys.Fs.exists(temp(dir, i))? { continue }
+            if left == 0 { return false }
+            std.sys.Fs.rename(path(dir, j.moves[i].to), temp(dir, i))?
+            left -= 1
+        }
+        sync_dir(dir)?
+        j.parked = false
+        save(dir, j)?
+    }
+    for i in 0..j.moves.len() {
+        if !std.sys.Fs.exists(temp(dir, i))? { continue }
+        if left == 0 { return false }
+        if !step(temp(dir, i), path(dir, j.moves[i].from))? { return false }
+        left -= 1
+    }
+    sync_dir(dir)?
+    std.sys.Fs.remove(path(dir, JOURNAL))?
+    sync_dir(dir)?
+    true
+}

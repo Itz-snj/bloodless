@@ -1,0 +1,87 @@
+namespace saferename
+
+priv fn put(name: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_durable("/w/$name", std.bytes.of_str(body), std.os.SyncMode.Stable)?
+}
+
+priv fn setup() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/w")?
+    put("a", "AAA")?
+    put("b", "BBB")?
+    put("c", "CCC")?
+    let fd = std.sys.Fs.open("/w", std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+}
+
+/// A three-way rotation: every new name is another file's old name.
+priv fn rotate() -> Vec<Move> {
+    [Move { from: "a", to: "b" }, Move { from: "b", to: "c" }, Move { from: "c", to: "a" }]
+}
+
+priv fn original() -> bool needs { std.sys.Fs } {
+    let a = std.sys.Fs.read("/w/a") ?? []
+    let b = std.sys.Fs.read("/w/b") ?? []
+    let c = std.sys.Fs.read("/w/c") ?? []
+    a == b"AAA".to_vec() && b == b"BBB".to_vec() && c == b"CCC".to_vec()
+}
+
+test "a crash at any point of a rename can be undone" {
+    for stop in 0..7u64 {
+        for cut in 0..64u64 {
+            provide { std.sim.SimDisk } {
+                provide { std.sys.SimFs } { setup()?; apply("/w", rotate(), stop)? }
+                std.sim.Disk.crash(cut)
+                provide { std.sys.SimFs } {
+                    assert undo("/w", std.u64.MAX)?
+                    assert original()
+                }
+            }
+        }
+    }
+}
+
+test "a crash during undo can be undone again" {
+    for stop in 0..7u64 {
+        for halt in 0..7u64 {
+            for cut in 0..16u64 {
+                provide { std.sim.SimDisk } {
+                    provide { std.sys.SimFs } { setup()?; apply("/w", rotate(), stop)? }
+                    std.sim.Disk.crash(cut)
+                    provide { std.sys.SimFs } { undo("/w", halt)? }
+                    std.sim.Disk.crash(cut + 100)
+                    provide { std.sys.SimFs } {
+                        assert undo("/w", std.u64.MAX)?
+                        assert original()
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "the extension stays last" {
+    let rule = Rule { find: "IMG", replace: "trip", prefix: "2026-", suffix: "", number: true }
+    assert new_name("IMG_1.jpg", rule, 3) == "2026-trip_1-3.jpg"
+}
+
+test "refuses to overwrite or merge files" {
+    provide { std.sys.MemFs } {
+        setup()?
+        assert !problems("/w", [Move { from: "a", to: "B" }])?.is_empty()
+        assert !problems("/w", [Move { from: "a", to: "x" }, Move { from: "b", to: "X" }])?.is_empty()
+        assert problems("/w", rotate())?.is_empty()
+    }
+}
+
+test "a blocked undo leaves every file where it is" {
+    provide { std.sys.MemFs } {
+        setup()?
+        assert apply("/w", [Move { from: "a", to: "x" }, Move { from: "b", to: "y" }], std.u64.MAX)?
+        put("b", "NEW")?
+        assert !undo("/w", std.u64.MAX)?
+        assert (std.sys.Fs.read("/w/x") ?? []) == b"AAA".to_vec()
+        assert (std.sys.Fs.read("/w/y") ?? []) == b"BBB".to_vec()
+        assert (std.sys.Fs.read("/w/b") ?? []) == b"NEW".to_vec()
+    }
+}

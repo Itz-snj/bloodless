@@ -1,0 +1,102 @@
+/// The command line.
+namespace saferename
+
+const USAGE: str = "saferename: rename many files, and undo it, even after a crash
+
+  saferename FOLDER [--find TEXT [--replace TEXT]] [--prefix TEXT] [--suffix TEXT] [--number]
+  saferename FOLDER ... --apply    make the renames (without it, only preview)
+  saferename undo FOLDER           put the old names back
+"
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+priv fn run_undo(dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if load(dir)?.is_none() {
+        say("Nothing to undo.")?
+        return 0
+    }
+    if undo(dir, std.u64.MAX)? {
+        say("Restored the old names.")?
+        0
+    } else {
+        say("Stopped: a renamed file is missing, or something is using an old name. Nothing was overwritten.")?
+        1
+    }
+}
+
+priv fn run_rename(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let dir = args[0].clone()
+    let rule = Rule { find: "", replace: "", prefix: "", suffix: "", number: false }
+    let go = false
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i].clone()
+        if flag == "--apply" { go = true }
+        else if flag == "--number" { rule.number = true }
+        else if i + 1 >= args.len() {
+            say("'$flag' is unknown or needs a value.\n\n$USAGE")?
+            return 2
+        } else {
+            i += 1
+            let value = args[i].clone()
+            if flag == "--find" { rule.find = value }
+            else if flag == "--replace" { rule.replace = value }
+            else if flag == "--prefix" { rule.prefix = value }
+            else if flag == "--suffix" { rule.suffix = value }
+            else {
+                say("Unknown option '$flag'.\n\n$USAGE")?
+                return 2
+            }
+        }
+        i += 1
+    }
+    if interrupted(dir)? {
+        say("An earlier rename was interrupted. Run: saferename undo $dir")?
+        return 1
+    }
+    let moves = plan(dir, rule)?
+    if moves.is_empty() {
+        say("Nothing to rename.")?
+        return 0
+    }
+    for m in moves { say("  ${m.from}  ->  ${m.to}")? }
+    let bad = problems(dir, moves)?
+    if !bad.is_empty() {
+        for p in bad { say("error: $p")? }
+        say("Nothing was changed.")?
+        return 1
+    }
+    let count = moves.len()
+    if !go {
+        say("$count to rename. Add --apply to do it.")?
+        return 0
+    }
+    if apply(dir, move moves, std.u64.MAX)? {
+        say("Renamed $count. To reverse: saferename undo $dir")?
+        0
+    } else {
+        say("Stopped: something appeared in the way. Run: saferename undo $dir")?
+        1
+    }
+}
+
+/// The program entry.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let args = std.os.args()
+        if args.is_empty() || args[0] == "--help" {
+            std.sys.Stdio.write_out(USAGE)?
+            0
+        } else if args[0] == "undo" && args.len() == 2 {
+            run_undo(args[1])?
+        } else {
+            run_rename(args)?
+        }
+    } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("error: cannot read or change that folder"); 1 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("error: the undo journal is damaged"); 1 },
+        std.json.Bad { .. } => { std.sys.Stdio.eprintln("error: the undo journal is damaged"); 1 },
+    }
+}
